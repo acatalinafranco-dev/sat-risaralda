@@ -145,7 +145,8 @@ _tarjeta(k[1], "📅", f"{pct} %" if pct is not None else "s/d", "Lluvia 30 día
          c30, (pct or 0) / 2)
 _tarjeta(k[2], "🗺️", rs["n_sectores"] if rs else "s/d", "Sectores para seguimiento",
          (f"{rs['n_prioritarios']} prioritarios · {_c(rs['pct_area'], 1)} % del territorio · "
-          f"{rs['n_con_cambio']} con cambio en la cobertura" if rs else ""),
+          f"{rs['n_con_cambio']} con cambio satelital ({rs.get('n_con_ambos', 0)} con los dos "
+          "sensores)" if rs else ""),
          "#c0392b", (rs["pct_area"] * 5) if rs else None)
 _tarjeta(k[3], "📍", len(prio), "Sitios conocidos con cambio esta semana",
          f"De {len(pts)} sitios registrados; se muestran como máximo 20 por municipio, solo "
@@ -290,7 +291,8 @@ cajas = [
     ("🌧️", "Lluvia", "Acumulado de 7 y 30 días y su diferencia con lo habitual, medido "
      "por satélite cada día."),
     ("🛰️", "Cambios", "Pérdida de vegetación y suelo expuesto (Sentinel-2) y cambios "
-     "persistentes en radar (Sentinel-1)."),
+     "persistentes en radar (Sentinel-1) donde el radar ve la ladera; la coincidencia de "
+     "los dos es la evidencia más fuerte."),
     ("📋", "Resultado", "Sectores de 300 m y sitios conocidos para verificar en campo, con "
      "elementos expuestos."),
 ]
