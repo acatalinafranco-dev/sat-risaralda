@@ -408,7 +408,8 @@ def _crit(t) -> str:
     if not t:
         return "Centro"
     t = str(t)
-    return ("Vegetación" if "Sentinel-2" in t else "Radar" if "Sentinel-1" in t
+    return ("Ambos" if "mismo lugar" in t else "Vegetación" if "Sentinel-2" in t
+            else "Radar" if "Sentinel-1" in t
             else "Pendiente" if "pendiente" in t else "Centro")
 
 
@@ -464,7 +465,8 @@ def _pagina_sectores(c, nombre: str, sectores: dict, pag: int, geom_mun=None) ->
                   _crit(s_.get("pv_criterio")), s_["susceptibilidad"],
                   f"{s_['lluvia_30d_mm']:.0f} / {s_['lluvia_max7d_mm']:.0f}",
                   _c(s_["anomalia_lluvia"]),
-                  ("Sí" if s_["evidencia_cambio"] else "No")
+                  ("Ambos" if s_.get("evidencia_ambos") else
+                   "Sí" if s_["evidencia_cambio"] else "No")
                   + ("" if s_["imagen_optica_valida_pct"] >= 50 else " (nubes)"),
                   s_["exposicion"] or "—"]
                  for i, s_ in df.iterrows()]
@@ -479,7 +481,8 @@ def _pagina_sectores(c, nombre: str, sectores: dict, pag: int, geom_mun=None) ->
                          MX, y - 4, UTIL, tam=6.8, color=GRIS)
     y = _parrafo(c, "Reporte informativo de apoyo al seguimiento. No constituye una alerta: "
                     "las alertas hidrometeorológicas las emite el IDEAM. Los sectores indican "
-                    "dónde verificar, no el predio afectado. Criterio del punto: «Vegetación», "
+                    "dónde verificar, no el predio afectado. Criterio del punto: «Ambos», "
+                    "pérdida de vegetación y cambio en radar en el mismo lugar; «Vegetación», "
                     "pérdida de vegetación y suelo expuesto (Sentinel-2); «Radar», cambio en "
                     "Sentinel-1; «Pendiente», sin cambio detectado, píxel de mayor pendiente.",
                  MX, y - 6, UTIL, tam=6.8,
@@ -604,10 +607,14 @@ def generar_reporte(codigo: str, nombre: str, geom_mun: dict, otros: list[dict],
     txt = ("Se buscan cambios en el terreno con dos sensores: pérdida de vegetación con suelo "
            "expuesto en Sentinel-2 (últimos 12 días frente a los 30 anteriores y últimos 30 días "
            "frente a los 90 anteriores) y cambio persistente en el radar Sentinel-1 (misma órbita; "
-           "últimos 12 días frente a los 30, 60 y 90 anteriores). ")
+           "últimos 12 días frente a los 30, 60 y 90 anteriores, sin las laderas que el radar "
+           "no observa por inversión por relieve o sombra). Se excluyen zonas construidas y "
+           "cuerpos de agua. La coincidencia de los dos sensores a menos de 50 m es la "
+           "evidencia más fuerte. ")
     if rs:
         txt += (f"Esta semana, {_n(rs.get('n_con_cambio'))} de los sectores para seguimiento "
-                "presentan alguno de esos cambios. ")
+                f"presentan alguno de esos cambios y en {_n(rs.get('n_con_ambos', 0))} "
+                "coinciden los dos sensores. ")
     txt += ("Un cambio puede deberse a un movimiento en masa, pero también a cosechas, talas, "
             "quemas u obras: requiere verificación.")
     y = _parrafo(c, txt, MX, y, UTIL, tam=7.2, interlin=9) - 8

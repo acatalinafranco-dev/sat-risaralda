@@ -132,7 +132,38 @@ def semana_de(fecha: dt.date) -> tuple[dt.date, dt.date]:
 # --------------------------------------------------------------------------
 # Variables dinámicas desde Earth Engine
 # --------------------------------------------------------------------------
-def _capas_cambio(t, region) -> dict:
+DIST_COINCIDENCIA = 50   # m: tolerancia entre el píxel óptico y el de radar
+RADIO_SPECKLE = 50       # m: radio de la mediana focal del radar
+
+
+def dem():
+    """DEM Copernicus GLO-30 con su proyección nativa (para calcular bien la pendiente)."""
+    import ee
+
+    col = ee.ImageCollection("COPERNICUS/DEM/GLO30_2024_1").select("DEM")
+    return col.mosaic().setDefaultProjection(col.first().projection())
+
+
+def visible_radar(dem_img, angulo, paso):
+    """Laderas que una órbita de Sentinel-1 observa: sin inversión por relieve
+    (layover) ni sombra. Sentinel-1 mira a la derecha de su trayectoria (rumbo
+    ≈ 348° ascendente, ≈ 192° descendente). Con la pendiente en la dirección de
+    la mirada (alfa) el ángulo de incidencia local es «ángulo − alfa»: menor de
+    0° es layover y mayor de 90° es sombra. «angulo» es la banda angle de la
+    órbita (grados) y «paso» la cadena ASCENDING o DESCENDING."""
+    import ee
+
+    rad = 3.141592653589793 / 180
+    rumbo = ee.Number(ee.Algorithms.If(ee.String(paso).equals("ASCENDING"), 348, 192))
+    frente = rumbo.add(270).mod(360).multiply(rad)   # aspecto de la ladera que mira al radar
+    pend = ee.Terrain.slope(dem_img).multiply(rad)
+    asp = ee.Terrain.aspect(dem_img).multiply(rad)
+    alfa = pend.tan().multiply(asp.subtract(ee.Image.constant(frente)).cos()).atan().divide(rad)
+    local = angulo.subtract(alfa)
+    return local.gte(0).And(local.lte(90))
+
+
+def _capas_cambio(t, region, escala: float | None = None) -> dict:
     """Capas de cambio a resolución nativa para la fecha de corte «t» (ee.Date).
 
     Vegetación (Sentinel-2, 10-20 m), dos comparaciones:
@@ -144,12 +175,22 @@ def _capas_cambio(t, region) -> dict:
     Radar (Sentinel-1, VH, 10 m): solo se comparan imágenes de la misma órbita.
       La mediana de los últimos 12 días se compara con las de los 30, 60 y 90
       días anteriores; hay cambio si la diferencia supera 2 dB en las tres
-      comparaciones y con el mismo signo (cambio persistente, no ruido).
+      comparaciones y con el mismo signo (cambio persistente, no ruido). Antes de
+      comparar se quita el moteado (speckle): con «escala» (cálculo agregado, p. ej.
+      60 m) se promedian los píxeles de 10 m en celdas de ese tamaño (multilook); sin
+      «escala» (cálculo a 10 m) se aplica una mediana focal de 50 m.
+      En cada órbita se descartan las laderas en inversión por relieve (layover)
+      o en sombra, donde el radar no observa el terreno.
+    Ambas fuentes excluyen zonas construidas y cuerpos de agua (ESA WorldCover).
+    Coincidencia: píxel con cambio de una fuente y cambio de la otra a menos de
+      50 m (la evidencia más fuerte).
     """
     import ee
 
-    slope = ee.Terrain.slope(ee.Image("NASA/NASADEM_HGT/001").select("elevation"))
-    ladera = slope.gte(10)
+    dem_ = dem()
+    slope = ee.Terrain.slope(dem_)
+    excluir = ee.ImageCollection("ESA/WorldCover/v200").first().remap([50, 80], [1, 1], 0)
+    ladera = slope.gte(10).And(excluir.Not())
     csp = ee.ImageCollection("GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED")
 
     def _limpia(i):
@@ -189,42 +230,64 @@ def _capas_cambio(t, region) -> dict:
           .filter(ee.Filter.eq("instrumentMode", "IW"))
           .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VH"))
           .filterDate(t.advance(-102, "day"), t)
-          .select("VH"))
+          .select(["VH", "angle"]))
     orbitas = (s1.filterDate(t.advance(-12, "day"), t)
                .aggregate_array("relativeOrbitNumber_start").distinct())
 
     def _por_orbita(o):
         so = s1.filter(ee.Filter.eq("relativeOrbitNumber_start", o))
-        ahora = so.filterDate(t.advance(-12, "day"), t).median()
-        d = [ahora.subtract(so.filterDate(t.advance(-(12 + k), "day"),
-                                          t.advance(-12, "day")).median())
+        rec = so.filterDate(t.advance(-12, "day"), t)
+        # Se quita el moteado: la ventana reciente suele tener una sola imagen y el
+        # moteado (speckle) de una imagen de 10 m supera con facilidad los 2 dB.
+        if escala:
+            p10 = ee.Projection("EPSG:3116").atScale(10)
+            pe = ee.Projection("EPSG:3116").atScale(escala)
+            suave = lambda i: (i.setDefaultProjection(p10)  # noqa: E731
+                               .reduceResolution(ee.Reducer.mean(), maxPixels=256)
+                               .reproject(pe))
+        else:
+            suave = lambda i: i.focalMedian(RADIO_SPECKLE, "circle", "meters")  # noqa: E731
+        ahora = suave(rec.select("VH").median())
+        d = [ahora.subtract(suave(so.filterDate(t.advance(-(12 + k), "day"),
+                                                t.advance(-12, "day")).select("VH").median()))
              for k in (30, 60, 90)]
         fuerte = d[0].abs().gt(2).And(d[1].abs().gt(2)).And(d[2].abs().gt(2))
         mismo = d[0].gt(0).eq(d[1].gt(0)).And(d[1].gt(0).eq(d[2].gt(0)))
-        cam = fuerte.And(mismo).unmask(0, False)
-        mag = d[0].abs().min(d[1].abs()).min(d[2].abs()).unmask(0, False)
-        return cam.rename("cam").addBands(mag.rename("mag")).toFloat()
+        vis = visible_radar(dem_, rec.select("angle").median(),
+                            ee.String(rec.first().get("orbitProperties_pass")))
+        cam = fuerte.And(mismo).And(vis).unmask(0, False)
+        mag = d[0].abs().min(d[1].abs()).min(d[2].abs()).updateMask(vis).unmask(0, False)
+        return (cam.rename("cam").addBands(mag.rename("mag"))
+                .addBands(vis.unmask(0, False).rename("vis")).toFloat())
 
     rad = ee.ImageCollection(orbitas.map(_por_orbita))
-    rad = ee.Image(ee.Algorithms.If(rad.size().gt(0),
-                                    rad.qualityMosaic("mag"),
-                                    ee.Image.constant([0, 0]).rename(["cam", "mag"]).toFloat()))
+    rad = ee.Image(ee.Algorithms.If(
+        rad.size().gt(0),
+        rad.qualityMosaic("mag").select(["cam", "mag"]).addBands(rad.select("vis").max()),
+        ee.Image.constant([0, 0, 0]).rename(["cam", "mag", "vis"]).toFloat()))
     cam_rad = rad.select("cam").gt(0).And(ladera).unmask(0, False)
+    # Coincidencia de las dos fuentes a menos de 50 m
+    cerca = lambda img: img.focalMax(DIST_COINCIDENCIA, "circle", "meters")  # noqa: E731
+    cam_ambos = cam_opt.And(cerca(cam_rad)).Or(cam_rad.And(cerca(cam_opt))).unmask(0, False)
+    vis_rad = rad.select("vis").gt(0).unmask(0, False)
     return {"slope": slope, "dn": dn, "dvh": rad.select("mag"), "cam_opt": cam_opt,
-            "cam_rad": cam_rad, "valido": valido}
+            "cam_rad": cam_rad, "cam_ambos": cam_ambos, "vis_rad": vis_rad,
+            "valido": valido}
 
 
 def _imagen_dinamica(fecha: str, region):
     import ee
 
     t = ee.Date(fecha)
-    c = _capas_cambio(t, region)
+    c = _capas_cambio(t, region, escala=60)
     cam_opt, cam_rad, valido = c["cam_opt"], c["cam_rad"], c["valido"]
+    cam_ambos, vis_rad = c["cam_ambos"], c["vis_rad"]
 
     p60 = ee.Projection("EPSG:3116").atScale(60)
     p300 = ee.Projection("EPSG:3116").atScale(300)
     cambio = (ee.Image.cat([cam_opt.rename("f_cambio_opt"), valido.rename("f_valido_opt"),
-                            cam_rad.rename("f_cambio_rad")])
+                            cam_rad.rename("f_cambio_rad"), cam_ambos.rename("f_cambio_ambos"),
+                            vis_rad.rename("f_visible_rad")])
               .reproject(p60).reduceResolution(ee.Reducer.mean(), maxPixels=64)
               .reproject(p300))
 
@@ -294,7 +357,7 @@ def calificar(fecha: str) -> dict:
     # Evidencia de cambio: sector dentro del 5 % con mayor fracción de cambio en el
     # departamento esa semana (y por encima de un mínimo absoluto).
     u_opt = max(0.05, float(np.nanpercentile(din["f_cambio_opt"][dentro], 95)))
-    u_rad = max(0.15, float(np.nanpercentile(din["f_cambio_rad"][dentro], 95)))
+    u_rad = max(0.05, float(np.nanpercentile(din["f_cambio_rad"][dentro], 95)))
     return {"fecha": fecha, "prob": prob, "din": din,
             "umbral": m["umbral_seguimiento"], "umbral_prioritario": m["umbral_prioritario"],
             "umbral_cambio_opt": u_opt, "umbral_cambio_rad": u_rad}
@@ -352,12 +415,22 @@ def sectores(cal: dict, codigo: str | None = None) -> pd.DataFrame:
         "cambio_cobertura_pct": (100 * din["f_cambio_opt"][ii, jj]).round(1),
         "imagen_optica_valida_pct": (100 * din["f_valido_opt"][ii, jj]).round(0),
         "cambio_radar_pct": (100 * din["f_cambio_rad"][ii, jj]).round(1),
+        "cambio_ambos_pct": (100 * din["f_cambio_ambos"][ii, jj]).round(1),
+        "radar_visible_pct": (100 * din["f_visible_rad"][ii, jj]).round(0),
         "edificaciones": g["n_edif"][ii, jj].astype(int),
         "dist_via_m": g["dist_via"][ii, jj].round(0),
     })
     df["nivel"] = np.where(df["prob"] >= cal["umbral_prioritario"], NIVELES[0], NIVELES[1])
     df["evidencia_cambio"] = ((df["cambio_cobertura_pct"] >= 100 * cal.get("umbral_cambio_opt", 0.05))
                               | (df["cambio_radar_pct"] >= 100 * cal.get("umbral_cambio_rad", 0.15)))
+    # Evidencia fuerte: el sector tiene evidencia de cambio y en él coinciden, a menos
+    # de 50 m, la pérdida de vegetación (Sentinel-2) y el cambio en radar (Sentinel-1).
+    df["evidencia_ambos"] = df["evidencia_cambio"] & (df["cambio_ambos_pct"] >= 100 * UMBRAL_AMBOS)
+    df["fuente_cambio"] = np.select(
+        [df["evidencia_ambos"],
+         df["evidencia_cambio"] & (df["cambio_cobertura_pct"] >= 100 * cal.get("umbral_cambio_opt", 0.05)),
+         df["evidencia_cambio"]],
+        ["Óptico y radar coinciden", "Óptico (Sentinel-2)", "Radar (Sentinel-1)"], "")
     df["pendiente_igac"] = df["pendiente_pct"].map(clase_pendiente_igac)
     df["exposicion"] = df.apply(_texto_exposicion, axis=1)
     df["mensaje"] = TEXTO
@@ -388,6 +461,7 @@ def resumen(cal: dict, codigo: str) -> dict:
         "n_prioritarios": int((df["nivel"] == NIVELES[0]).sum()) if len(df) else 0,
         "pct_area": round(100 * len(df) / max(n_total, 1), 1),
         "n_con_cambio": int(df["evidencia_cambio"].sum()) if len(df) else 0,
+        "n_con_ambos": int(df["evidencia_ambos"].sum()) if len(df) else 0,
         "n_con_exposicion": int((df["exposicion"] != "").sum()) if len(df) else 0,
     }
 
@@ -395,7 +469,8 @@ def resumen(cal: dict, codigo: str) -> dict:
 # --------------------------------------------------------------------------
 # Punto de verificación dentro de cada sector
 # --------------------------------------------------------------------------
-CRITERIO_PUNTO = {2: "Pérdida de vegetación y suelo expuesto (Sentinel-2)",
+CRITERIO_PUNTO = {3: "Pérdida de vegetación (Sentinel-2) y cambio en radar (Sentinel-1) en el mismo lugar",
+                  2: "Pérdida de vegetación y suelo expuesto (Sentinel-2)",
                   1: "Cambio de retrodispersión en radar (Sentinel-1)",
                   0: "Mayor pendiente del sector"}
 
@@ -414,8 +489,11 @@ def _puntos_bloque(fecha: str, celdas: list[tuple[int, int]]) -> list[dict]:
     # tras suavizar el moteado (mayor |ΔVH|). Candidato por terreno: píxel de mayor pendiente.
     optc = c["cam_opt"].focalMean(15, "circle", "meters").gte(0.5)
     radc = c["cam_rad"].focalMean(15, "circle", "meters").gte(0.5)
+    ambc = c["cam_ambos"].focalMean(15, "circle", "meters").gte(0.5)
+    caida = c["dn"].unmask(0, False).multiply(-100)
     punt = (ee.Image(0).where(radc, ee.Image(1000).add(c["dvh"]))
-            .where(optc, ee.Image(2000).add(c["dn"].unmask(0, False).multiply(-100)))
+            .where(optc, ee.Image(2000).add(caida))
+            .where(ambc, ee.Image(3000).add(caida))
             .toFloat())
     pend = c["slope"].toFloat()
     ll = ee.Image.pixelLonLat()
@@ -436,7 +514,7 @@ def _puntos_bloque(fecha: str, celdas: list[tuple[int, int]]) -> list[dict]:
             continue
         p = q.get("c") or 0
         out.append({"fila": int(q["i"]), "col": int(q["j"]),
-                    "c_tipo": 2 if p >= 2000 else 1 if p >= 1000 else 0,
+                    "c_tipo": 3 if p >= 3000 else 2 if p >= 2000 else 1 if p >= 1000 else 0,
                     "c_lon": round(q["clon"], 5), "c_lat": round(q["clat"], 5),
                     "c_pend": round(q["cpend"], 0),
                     "s_lon": round(q["slon"], 5), "s_lat": round(q["slat"], 5),
@@ -492,7 +570,8 @@ def agregar_puntos(df: pd.DataFrame, fecha: str, max_n: int = 1500) -> pd.DataFr
 def capa_cambio_url(fecha: str, codigo: str) -> str:
     """URL de teselas con los píxeles de cambio dentro del municipio (o del
     departamento): rojo, pérdida de vegetación (Sentinel-2); azul, cambio
-    persistente en radar (Sentinel-1). Solo grupos de píxeles, no píxeles sueltos."""
+    persistente en radar (Sentinel-1); magenta, las dos fuentes coinciden a menos
+    de 50 m. Solo grupos de píxeles, no píxeles sueltos."""
     import ee
     from src.monitoreo import _geom
 
@@ -500,8 +579,10 @@ def capa_cambio_url(fecha: str, codigo: str) -> str:
     c = _capas_cambio(ee.Date(fecha), region.bounds())
     optc = c["cam_opt"].focalMean(15, "circle", "meters").gte(0.5)
     radc = c["cam_rad"].focalMean(15, "circle", "meters").gte(0.5)
-    img = radc.multiply(1).where(optc, 2).selfMask().clip(region)
-    return img.getMapId({"min": 1, "max": 2, "palette": ["2f6fdf", "ff1f1f"]})["tile_fetcher"].url_format
+    ambc = c["cam_ambos"].focalMean(15, "circle", "meters").gte(0.5)
+    img = radc.multiply(1).where(optc, 2).where(ambc, 3).selfMask().clip(region)
+    return img.getMapId({"min": 1, "max": 3,
+                         "palette": ["2f6fdf", "ff1f1f", "ff00ff"]})["tile_fetcher"].url_format
 
 
 try:
@@ -516,6 +597,7 @@ except Exception:  # noqa: BLE001
 RADIO_SITIO_M = 100      # radio alrededor de cada sitio conocido
 UMBRAL_SITIO = 0.25      # fracción mínima del círculo con cambio (una cuarta parte)
 MAX_SITIOS = 20          # máximo de sitios destacados por municipio
+UMBRAL_AMBOS = 0.005     # fracción mínima del sector con coincidencia óptico-radar
 
 
 def _cambio_sitios_bloque(fecha: str, filas: list[tuple[int, float, float]]) -> list[dict]:
@@ -528,8 +610,10 @@ def _cambio_sitios_bloque(fecha: str, filas: list[tuple[int, float, float]]) -> 
     c = _capas_cambio(ee.Date(fecha), region)
     optc = c["cam_opt"].focalMean(15, "circle", "meters").gte(0.5)
     radc = c["cam_rad"].focalMean(15, "circle", "meters").gte(0.5)
+    ambc = c["cam_ambos"].focalMean(15, "circle", "meters").gte(0.5)
     img = ee.Image.cat([optc.Or(radc).rename("total"), optc.rename("opt"),
-                        radc.rename("rad")]).toFloat()
+                        radc.rename("rad"), ambc.rename("amb"),
+                        c["vis_rad"].rename("vis")]).toFloat()
     fc = ee.FeatureCollection([
         ee.Feature(ee.Geometry.Point([lon, lat]).buffer(RADIO_SITIO_M), {"pid": pid})
         for pid, lat, lon in filas])
@@ -538,7 +622,9 @@ def _cambio_sitios_bloque(fecha: str, filas: list[tuple[int, float, float]]) -> 
     return [{"pid": int(f["properties"]["pid"]),
              "f_cambio": f["properties"].get("total") or 0.0,
              "f_opt": f["properties"].get("opt") or 0.0,
-             "f_rad": f["properties"].get("rad") or 0.0}
+             "f_rad": f["properties"].get("rad") or 0.0,
+             "f_ambos": f["properties"].get("amb") or 0.0,
+             "f_visible_rad": f["properties"].get("vis") or 0.0}
             for f in red.getInfo()["features"]]
 
 
@@ -554,7 +640,7 @@ def cambio_sitios(fecha: str) -> pd.DataFrame:
     with ThreadPoolExecutor(max_workers=4) as ex:
         res = list(ex.map(lambda l: _cambio_sitios_bloque(fecha, l), lotes))
     return pd.DataFrame([r for lote in res for r in lote],
-                        columns=["pid", "f_cambio", "f_opt", "f_rad"])
+                        columns=["pid", "f_cambio", "f_opt", "f_rad", "f_ambos", "f_visible_rad"])
 
 
 try:
@@ -573,11 +659,14 @@ def sitios_semana(fecha: str, codigo: str | None = None, max_n: int = MAX_SITIOS
     if pts.empty:
         return pts
     cam = cambio_sitios_semana(fecha)
-    df = pts.merge(cam, on="pid", how="left").fillna({"f_cambio": 0, "f_opt": 0, "f_rad": 0})
+    df = pts.merge(cam, on="pid", how="left").fillna(
+        {"f_cambio": 0, "f_opt": 0, "f_rad": 0, "f_ambos": 0, "f_visible_rad": 0})
     df = df[df["f_cambio"] >= UMBRAL_SITIO]
-    df = df.sort_values(["f_cambio", "indice"], ascending=False)
+    # Primero los sitios donde coinciden las dos fuentes, luego por magnitud del cambio
+    df = df.assign(_amb=(df["f_ambos"] > 0).astype(int))
+    df = df.sort_values(["_amb", "f_cambio", "indice"], ascending=False).drop(columns="_amb")
     df = df.groupby("codigo", group_keys=False).head(max_n)
     df["cambio_detectado"] = np.select(
-        [(df["f_opt"] > 0) & (df["f_rad"] > 0), df["f_opt"] > 0],
-        ["Vegetación y radar", "Pérdida de vegetación"], "Radar")
+        [df["f_ambos"] > 0, (df["f_opt"] > 0) & (df["f_rad"] > 0), df["f_opt"] > 0],
+        ["Vegetación y radar coinciden", "Vegetación y radar", "Pérdida de vegetación"], "Radar")
     return df.reset_index(drop=True)
