@@ -67,7 +67,12 @@ dónde mirar dentro del sector)
   12 días con los 30 anteriores y los últimos 30 días con los 90 anteriores.
 - **Cambio persistente en radar** (Sentinel-1): se comparan solo imágenes de la misma
   órbita; los últimos 12 días frente a los 30, 60 y 90 días anteriores. Se marca
-  cambio solo si aparece en las tres comparaciones.
+  cambio solo si aparece en las tres comparaciones. Se descartan las laderas que esa
+  órbita no observa por la geometría del radar (inversión por relieve o sombra).
+- **Coincidencia de las dos fuentes:** pérdida de vegetación y cambio en radar a menos
+  de 50 m. Es la evidencia más fuerte y se muestra en magenta.
+- En las dos fuentes se excluyen las zonas construidas y los cuerpos de agua (ESA
+  WorldCover), para que las obras no aparezcan como cambio del terreno.
 
 **¿Qué tan bien funciona?** Se probó con los movimientos en masa registrados entre
 enero de 2024 y agosto de 2026, sin contar el mes del sismo. Para cada mes se
@@ -116,7 +121,8 @@ k1, k2, k3, k4 = st.columns(4)
 k1.metric("Sectores para seguimiento", r["n_sectores"])
 k2.metric("Seguimiento prioritario", r["n_prioritarios"])
 k3.metric("Área marcada", f"{_c(r['pct_area'])} %")
-k4.metric("Con cambio de cobertura o radar", r["n_con_cambio"])
+k4.metric("Con cambio de cobertura o radar", r["n_con_cambio"],
+          f"{r.get('n_con_ambos', 0)} con coincidencia de las dos fuentes", delta_color="off")
 
 (la0, lo0), (la1, lo1) = bounds_municipio()
 m = folium.Map(location=[(la0 + la1) / 2, (lo0 + lo1) / 2], zoom_start=10, tiles=None,
@@ -146,7 +152,10 @@ for _, s in df.head(1500).iterrows():
             f"Máx. 7 días: {s['lluvia_max7d_mm']:.0f} mm<br>"
             f"Cambio de cobertura: {s['cambio_cobertura_pct']:.1f} % del sector "
             f"(imagen válida {s['imagen_optica_valida_pct']:.0f} %)<br>"
-            f"Cambio en radar: {s['cambio_radar_pct']:.1f} %<br>"
+            f"Cambio en radar: {s['cambio_radar_pct']:.1f} % "
+            f"(ladera visible al radar {s['radar_visible_pct']:.0f} %)<br>"
+            f"Coincidencia óptico-radar: {s['cambio_ambos_pct']:.1f} %"
+            f"{' · <b>evidencia fuerte</b>' if s['evidencia_ambos'] else ''}<br>"
             f"Expuestos: {expo}<br><br><b>Punto de verificación:</b> "
             f"{s['pv_lat']:.5f}, {s['pv_lon']:.5f}<br>{s['pv_criterio']}")
     folium.Rectangle([[s["lat"] - d, s["lon"] - d], [s["lat"] + d, s["lon"] + d]],
@@ -175,6 +184,7 @@ st.markdown(
     "<br>"
     f"<span style='{_sym}background:#ff1f1f'></span>Pérdida de vegetación (Sentinel-2)"
     f"<span style='{_sym}background:#2f6fdf'></span>Cambio persistente en radar (Sentinel-1)"
+    f"<span style='{_sym}background:#ff00ff'></span>Las dos fuentes coinciden (a menos de 50 m)"
     f"<span style='{_sym}border:2.5px solid #555;background:none'></span>Borde grueso: el sector tiene cambio"
     "</div>", unsafe_allow_html=True)
 st.caption("El punto sugerido está donde el satélite detectó cambio dentro del sector; si no hubo "
@@ -191,7 +201,7 @@ else:
         ["municipio", "nivel", "pv_lat", "pv_lon", "pv_criterio", "lat", "lon", "susceptibilidad",
          "pendiente_pct", "pendiente_igac", "lluvia_30d_mm",
          "lluvia_max7d_mm", "anomalia_lluvia", "cambio_cobertura_pct", "cambio_radar_pct",
-         "exposicion"]].rename(columns={
+         "fuente_cambio", "radar_visible_pct", "exposicion"]].rename(columns={
             "municipio": "Municipio", "nivel": "Nivel",
             "pv_lat": "Latitud punto", "pv_lon": "Longitud punto",
             "pv_criterio": "Criterio del punto",
@@ -200,6 +210,7 @@ else:
             "pendiente_igac": "Clase de pendiente (IGAC)", "lluvia_30d_mm": "Lluvia 30 d (mm)",
             "lluvia_max7d_mm": "Máx. 7 d (mm)", "anomalia_lluvia": "Anomalía",
             "cambio_cobertura_pct": "Cambio cobertura (%)", "cambio_radar_pct": "Cambio radar (%)",
+            "fuente_cambio": "Evidencia de cambio", "radar_visible_pct": "Visible al radar (%)",
             "exposicion": "Elementos expuestos"})
     st.dataframe(tab, use_container_width=True, hide_index=True, height=380)
     buf = io.BytesIO()
