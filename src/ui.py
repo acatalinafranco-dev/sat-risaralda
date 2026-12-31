@@ -36,14 +36,14 @@ NOMBRE_APP = "Monitoreo satelital de movimientos en masa – Risaralda"
 DEPENDENCIA = "Subdirección para el Conocimiento y la Reducción del Riesgo - SCORE"
 ENTIDAD = "Corporación Autónoma Regional de Risaralda - CARDER"
 CONTACTO = "agalindo@carder.gov.co"
+VERSION_APP = "Versión 1"
+ELABORO = "Aura Catalina Franco Patiño"
 CITA = (
     "Corporación Autónoma Regional de Risaralda - CARDER (2026). Monitoreo "
     "Satelital de Movimientos en Masa, Risaralda: seguimiento "
     "hidrometeorológico y de cobertura vegetal con Google Earth Engine. "
     "Subdirección para el Conocimiento y la Reducción del Riesgo - SCORE. "
-    "Aplicación web Streamlit. Adaptación de la aplicación desarrollada por "
-    "J. A. Alpala (2026), Subdirección para el Conocimiento del Riesgo, "
-    "Unidad Nacional para la Gestión del Riesgo de Desastres (UNGRD)."
+    "Aplicación web Streamlit, versión 1."
 )
 
 GRADIENTE = f"linear-gradient(to right, {AZUL_CARDER}, {VERDE_CARDER}, {AMARILLO_CARDER})"
@@ -145,7 +145,8 @@ def branding_institucional() -> None:
             f"line-height:1.25; margin:2px 0 8px 0;'>{NOMBRE_APP}</div>"
             f"<div style='font-size:0.78rem; color:#3a3a3a; margin-top:4px; "
             f"line-height:1.35;'><b>{DEPENDENCIA}</b><br>"
-            f"<span style='color:#666666;'>{ENTIDAD}</span></div>"
+            f"<span style='color:#666666;'>{ENTIDAD}</span><br>"
+            f"<span style='color:#666666;'>{VERSION_APP}</span></div>"
             f"<hr style='border:none; height:3px; margin:8px 0 4px 0; "
             f"background:{GRADIENTE};'>",
             unsafe_allow_html=True,
@@ -172,6 +173,7 @@ decisiones de los consejos municipales y departamentales de gestión del
 riesgo (CMGRD/CDGRD), ni las alertas oficiales del IDEAM y del Servicio
 Geológico Colombiano.<br><br>
 <b>Cómo citar:</b> {CITA}<br>
+<b>Elaboró:</b> {ELABORO} · {VERSION_APP}<br>
 <b>Contacto:</b> <a href='mailto:{CONTACTO}'>{CONTACTO}</a> ·
 {DEPENDENCIA} · {ENTIDAD}
 </div>
