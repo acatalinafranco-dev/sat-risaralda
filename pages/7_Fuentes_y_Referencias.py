@@ -107,23 +107,21 @@ st.markdown(
   [doi:10.1016/j.rse.2017.06.031](https://doi.org/10.1016/j.rse.2017.06.031)
 - Organización Meteorológica Mundial (2017). *Directrices de la OMM para el
   cálculo de las normales climáticas* (WMO-No. 1203). Ginebra.
+- Alpala, J. A. (2026). *Monitoreo Satelital de Movimientos en Masa, Pajarito
+  (Boyacá)* [aplicación web]. Subdirección para el Conocimiento del Riesgo,
+  Unidad Nacional para la Gestión del Riesgo de Desastres (UNGRD).
 - NASA JPL (2020). *NASADEM Merged DEM Global 1 arc second V001*. NASA EOSDIS
   Land Processes DAAC.
   [doi:10.5067/MEaSUREs/NASADEM/NASADEM_HGT.001](https://doi.org/10.5067/MEaSUREs/NASADEM/NASADEM_HGT.001)
 """
 )
 
-st.markdown("### Marco normativo y origen de la aplicación")
+st.markdown("### Marco normativo")
 st.markdown(
     """
 - **Ley 1523 de 2012**, por la cual se adopta la Política Nacional de Gestión
   del Riesgo de Desastres y se establece el Sistema Nacional de Gestión del
   Riesgo de Desastres.
-- **Aplicación original:** *Monitoreo Satelital de Movimientos en Masa*,
-  desarrollada por J. A. Alpala (Unidad Nacional para la Gestión del Riesgo de
-  Desastres, UNGRD) para el municipio de Pajarito, Boyacá. La versión para
-  Risaralda es una adaptación de la Corporación Autónoma Regional de Risaralda
-  (CARDER), Subdirección para el Conocimiento y la Reducción del Riesgo (SCORE).
 """
 )
 st.caption(
