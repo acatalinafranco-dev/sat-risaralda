@@ -1,7 +1,8 @@
 streamlit>=1.36
 earthengine-api>=1.4
 leafmap>=0.36
-folium>=0.16
+# folium 1.1 rompe los íconos con streamlit-folium (nombres de municipios y sitios)
+folium>=0.16,<1.1
 plotly>=5.22
 pandas>=2.2
 Pillow>=10.0
